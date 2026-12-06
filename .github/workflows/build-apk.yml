@@ -1,0 +1,88 @@
+# Сборка APK прямо на GitHub — всё делается с телефона.
+# В репозитории достаточно: этот файл (.github/workflows/build-apk.yml) + zip проекта в корне.
+name: Build APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      with_notifications:
+        description: "Напоминания о лекарствах (экспериментально). Если сборка падает — оставьте false"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Найти проект (распаковать zip, если он есть)
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -gt 0 ]; then
+            mkdir -p app_build
+            unzip -q -o "${zips[0]}" -d app_build
+            P=$(find app_build -name pyproject.toml | head -n1)
+            APP_DIR=$(dirname "$P")
+          else
+            APP_DIR="."
+          fi
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "Проект: $APP_DIR"
+          ls -la "$APP_DIR"
+
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+
+      - name: Установка зависимостей
+        run: |
+          python -m pip install --upgrade pip
+          pip install "flet>=0.84,<0.90" "flet-cli>=0.84,<0.90" flet-geolocator flet-stt || pip install "flet[all]>=0.84,<0.90" flet-geolocator flet-stt
+          if [ "${{ github.event.inputs.with_notifications }}" = "true" ]; then
+            pip install flet-android-notifications
+          fi
+
+      - name: Убрать пакет уведомлений (по умолчанию)
+        if: ${{ github.event.inputs.with_notifications != 'true' }}
+        run: sed -i '/flet-android-notifications/d' "$APP_DIR/pyproject.toml"
+
+      - name: Сборка APK
+        run: |
+          cd "$APP_DIR"
+          flet build apk -v
+
+      - name: Шаг 2 для напоминаний
+        if: ${{ github.event.inputs.with_notifications == 'true' }}
+        run: |
+          cd "$APP_DIR"
+          flet-android-notifications-patch --project-root build/flutter
+          cd build/flutter && flutter build apk --release
+
+      - name: Собрать APK
+        run: |
+          mkdir -p out
+          find "$APP_DIR/build" -name "*.apk" -exec cp {} out/tracker.apk \; 
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracker-apk
+          path: out/*.apk
+
+      - name: Выложить APK в Releases (прямая ссылка для телефона)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "apk-${{ github.run_number }}" out/tracker.apk \
+            --title "APK #${{ github.run_number }}" \
+            --notes "Скачайте tracker.apk и установите на Android"
