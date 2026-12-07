@@ -45,7 +45,10 @@ jobs:
       - name: Установка зависимостей
         run: |
           python -m pip install --upgrade pip
-          pip install "flet>=0.84,<0.90" "flet-cli>=0.84,<0.90" flet-geolocator flet-stt || pip install "flet[all]>=0.84,<0.90" flet-geolocator flet-stt
+          pip install "flet>=0.84,<0.90" "flet-cli>=0.84,<0.90" flet-geolocator || pip install "flet[all]>=0.84,<0.90" flet-geolocator
+          if [ "${{ github.event.inputs.with_voice }}" = "true" ]; then
+            pip install flet-stt
+          fi
           if [ "${{ github.event.inputs.with_notifications }}" = "true" ]; then
             pip install flet-android-notifications
           fi
@@ -53,6 +56,10 @@ jobs:
       - name: Убрать пакет уведомлений (по умолчанию)
         if: ${{ github.event.inputs.with_notifications != 'true' }}
         run: sed -i '/flet-android-notifications/d' "$APP_DIR/pyproject.toml"
+
+      - name: Убрать flet-stt (по умолчанию)
+        if: ${{ github.event.inputs.with_voice != 'true' }}
+        run: sed -i '/"flet-stt"/d' "$APP_DIR/pyproject.toml"
 
       - name: Сборка APK
         run: |
