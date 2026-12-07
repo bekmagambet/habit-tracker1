@@ -62,27 +62,33 @@ jobs:
         run: sed -i '/"flet-stt"/d' "$APP_DIR/pyproject.toml"
 
       - name: Сборка APK
+        id: build
+        continue-on-error: true
         run: |
           set -o pipefail
           cd "$APP_DIR"
           flet build apk -v < <(yes) 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
 
+      - name: Повтор без геолокации (если первая сборка упала)
+        if: ${{ steps.build.outcome == 'failure' }}
+        run: |
+          set -o pipefail
+          echo "=== ПЕРВАЯ СБОРКА УПАЛА, пробуем без flet-geolocator ===" | tee -a "$GITHUB_WORKSPACE/build.log"
+          cd "$APP_DIR"
+          sed -i '/"flet-geolocator/d' pyproject.toml
+          rm -rf build
+          flet build apk -v < <(yes) 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
+
       - name: Показать причину ошибки
         if: failure()
         run: |
-          echo "=== ВЕРСИИ FLET ==="
-          pip list 2>/dev/null | grep -i flet
-          echo "=== ПЕРВАЯ ОШИБКА С КОНТЕКСТОМ ==="
-          grep -n -m1 -B6 -A3 "nonNullPointer" build.log | cut -c1-200
+          echo "=== ПЕРВАЯ ОШИБКА DART (30 строк вокруг) ==="
+          n=$(grep -n -m1 -E "Error: |FAILURE|Execution failed" build.log | cut -d: -f1); n=${n:-1}
+          sed -n "$((n>5?n-5:1)),$((n+25))p" build.log | cut -c1-160
           echo "=== ПАКЕТЫ DART ==="
-          grep -E "^  [a-z_0-9]+:" "$APP_DIR/build/flutter/pubspec.yaml" 2>/dev/null | head -40
-          echo "=== ГЛАВНЫЕ ОШИБКИ ==="
-          grep -n -i -E "FAILURE|What went wrong|error:|Exception|not found|Could not|Execution failed" build.log | grep -v -i "doctor" | head -40
-          echo "=== ПОСЛЕДНИЕ 60 СТРОК ЛОГА ==="
-          tail -n 60 build.log
-          echo "=== ХВОСТ ДО flutter doctor ==="
-          n=$(grep -n -m1 "Doctor summary" build.log | cut -d: -f1); n=${n:-400}
-          sed -n "$((n>60?n-60:1)),${n}p" build.log
+          grep -E "^  [a-z_0-9]+:" "$APP_DIR/build/flutter/pubspec.yaml" 2>/dev/null | head -30
+          echo "=== ПОСЛЕДНИЕ 40 СТРОК ЛОГА ==="
+          tail -n 40 build.log | cut -c1-160
 
       - name: Шаг 2 для напоминаний
         if: ${{ github.event.inputs.with_notifications == 'true' }}
