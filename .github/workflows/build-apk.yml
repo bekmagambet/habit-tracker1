@@ -62,6 +62,18 @@ jobs:
           echo "=== app.zip / package в flet-cli ==="
           grep -rn "app\.zip\|serious_python:main\|--asset" "$D" --include=*.py | cut -c1-170 | head -15
 
+      - name: Исправить экран «Сегодня» (серый экран на телефоне)
+        run: |
+          python3 - << 'PY'
+          import os
+          f = os.path.join(os.environ["APP_DIR"], "src", "main.py")
+          s = open(f, encoding="utf-8").read()
+          old = "ft.Row(controls=[ft.Container(content=h1(tr('Сегодня')), expand=True),"
+          new = "ft.Row(controls=[ft.Container(content=h1(tr('Сегодня'))),"
+          print("найдено мест:", s.count(old))
+          open(f, "w", encoding="utf-8").write(s.replace(old, new))
+          PY
+
       - name: Убрать пакет уведомлений (по умолчанию)
         if: ${{ github.event.inputs.with_notifications != 'true' }}
         run: sed -i '/flet-android-notifications/d' "$APP_DIR/pyproject.toml"
