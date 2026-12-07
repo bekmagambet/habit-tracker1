@@ -53,6 +53,14 @@ jobs:
             pip install flet-android-notifications
           fi
 
+      - name: Инспекция flet-cli
+        run: |
+          D=$(python -c "import flet_cli,os;print(os.path.dirname(flet_cli.__file__))")
+          echo "=== pubspec / overrides в flet-cli ==="
+          grep -rn "dependency_overrides\|pubspec" "$D" --include=*.py | cut -c1-170 | head -25
+          echo "=== app.zip / package в flet-cli ==="
+          grep -rn "app\.zip\|serious_python:main\|--asset" "$D" --include=*.py | cut -c1-170 | head -15
+
       - name: Убрать пакет уведомлений (по умолчанию)
         if: ${{ github.event.inputs.with_notifications != 'true' }}
         run: sed -i '/flet-android-notifications/d' "$APP_DIR/pyproject.toml"
@@ -142,6 +150,11 @@ jobs:
         run: |
           echo "=== app.zip и библиотеки в APK ==="
           unzip -l out/tracker.apk 2>/dev/null | grep -E "app\.zip|libpython|libserious|flutter_assets/app/" | head -20
+          echo "=== где app.zip ==="
+          find "$GITHUB_WORKSPACE/$APP_DIR" -name "app.zip*" 2>/dev/null | head
+          echo "=== команда упаковки из лога ==="
+          n=$(grep -n -m1 "serious_python:main" build.log | cut -d: -f1); n=${n:-1}
+          sed -n "$((n>8?n-8:1)),$((n+8))p" build.log | cut -c1-200
           echo "=== папка app проекта ==="
           ls -la "$APP_DIR/build/flutter/app" 2>&1 | head -20
           echo "=== assets в pubspec ==="
