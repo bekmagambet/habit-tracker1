@@ -69,15 +69,34 @@ jobs:
           cd "$APP_DIR"
           flet build apk -v < <(yes) 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
 
-      - name: Повтор без геолокации (если первая сборка упала)
+      - name: Починить версии jni и дособрать вручную (если первая сборка упала)
         if: ${{ steps.build.outcome == 'failure' }}
         run: |
           set -o pipefail
-          echo "=== ПЕРВАЯ СБОРКА УПАЛА, пробуем без flet-geolocator ===" | tee -a "$GITHUB_WORKSPACE/build.log"
-          cd "$APP_DIR"
-          sed -i '/"flet-geolocator/d' pyproject.toml
-          rm -rf build
-          flet build apk -v < <(yes) 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
+          pip install pyyaml >/dev/null 2>&1 || true
+          FL=$(ls -d "$HOME"/flutter/*/bin/flutter 2>/dev/null | head -n1)
+          [ -z "$FL" ] && FL=$(find "$HOME" -maxdepth 5 -type f -name flutter -path "*/bin/*" 2>/dev/null | head -n1)
+          echo "Flutter: $FL" | tee -a "$GITHUB_WORKSPACE/build.log"
+          export PATH="$(dirname "$FL"):$PATH"
+          cd "$APP_DIR/build/flutter"
+          cp pubspec.yaml pubspec.orig
+          try() {
+            echo "=== Попытка с override: $1 ===" | tee -a "$GITHUB_WORKSPACE/build.log"
+            cp pubspec.orig pubspec.yaml
+            python3 - "$1" <<'PY'
+          import sys, json, yaml
+          ov = json.loads(sys.argv[1])
+          d = yaml.safe_load(open("pubspec.yaml"))
+          d.setdefault("dependency_overrides", {}).update(ov)
+          yaml.safe_dump(d, open("pubspec.yaml", "w"), sort_keys=False, allow_unicode=True)
+          PY
+            rm -f pubspec.lock
+            flutter pub get 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log" || return 1
+            flutter build apk --release 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
+          }
+          try '{"jni": "^1.1.0"}' \
+            || try '{"jni": "^1.1.0", "jni_flutter": "^1.1.0"}' \
+            || try '{"jni_flutter": ">=1.0.0 <1.1.0"}'
 
       - name: Показать причину ошибки
         if: failure()
@@ -85,6 +104,8 @@ jobs:
           echo "=== ПЕРВАЯ ОШИБКА DART (30 строк вокруг) ==="
           n=$(grep -n -m1 -E "Error: |FAILURE|Execution failed" build.log | cut -d: -f1); n=${n:-1}
           sed -n "$((n>5?n-5:1)),$((n+25))p" build.log | cut -c1-160
+          echo "=== JNI В ЛОГЕ ==="
+          grep -n -i -E "jni|version solving|because" build.log | cut -c1-160 | tail -n 25
           echo "=== ПАКЕТЫ DART ==="
           grep -E "^  [a-z_0-9]+:" "$APP_DIR/build/flutter/pubspec.yaml" 2>/dev/null | head -30
           echo "=== ПОСЛЕДНИЕ 40 СТРОК ЛОГА ==="
