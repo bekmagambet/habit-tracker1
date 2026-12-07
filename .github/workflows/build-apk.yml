@@ -63,6 +63,12 @@ jobs:
       - name: Показать причину ошибки
         if: failure()
         run: |
+          echo "=== ВЕРСИИ FLET ==="
+          pip list 2>/dev/null | grep -i flet
+          echo "=== ПЕРВАЯ ОШИБКА С КОНТЕКСТОМ ==="
+          grep -n -m1 -B6 -A3 "nonNullPointer" build.log | cut -c1-200
+          echo "=== ПАКЕТЫ DART ==="
+          grep -E "^  [a-z_0-9]+:" "$APP_DIR/build/flutter/pubspec.yaml" 2>/dev/null | head -40
           echo "=== ГЛАВНЫЕ ОШИБКИ ==="
           grep -n -i -E "FAILURE|What went wrong|error:|Exception|not found|Could not|Execution failed" build.log | grep -v -i "doctor" | head -40
           echo "=== ПОСЛЕДНИЕ 60 СТРОК ЛОГА ==="
