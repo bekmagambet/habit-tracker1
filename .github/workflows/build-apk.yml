@@ -54,8 +54,9 @@ jobs:
           fi
 
       - name: Инспекция flet-cli
+        continue-on-error: true
         run: |
-          D=$(python -c "import flet_cli,os;print(os.path.dirname(flet_cli.__file__))")
+          D=$(python -c "import flet_cli;print(list(flet_cli.__path__)[0])" || pip show -f flet-cli | sed -n 's/^Location: //p')
           echo "=== pubspec / overrides в flet-cli ==="
           grep -rn "dependency_overrides\|pubspec" "$D" --include=*.py | cut -c1-170 | head -25
           echo "=== app.zip / package в flet-cli ==="
