@@ -137,6 +137,18 @@ jobs:
           cp "$APK" out/tracker.apk
           ls -la out
 
+      - name: Проверка содержимого APK
+        if: always()
+        run: |
+          echo "=== app.zip и библиотеки в APK ==="
+          unzip -l out/tracker.apk 2>/dev/null | grep -E "app\.zip|libpython|libserious|flutter_assets/app/" | head -20
+          echo "=== папка app проекта ==="
+          ls -la "$APP_DIR/build/flutter/app" 2>&1 | head -20
+          echo "=== assets в pubspec ==="
+          grep -n -A6 "^  assets:" "$APP_DIR/build/flutter/pubspec.yaml" 2>&1 | head -15
+          echo "=== команды flet в логе ==="
+          grep -n -E "serious_python:main|flutter build|app\.zip" build.log | cut -c1-200 | head -15
+
       - uses: actions/upload-artifact@v4
         with:
           name: tracker-apk
