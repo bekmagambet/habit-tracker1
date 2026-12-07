@@ -74,6 +74,246 @@ jobs:
           open(f, "w", encoding="utf-8").write(s.replace(old, new))
           PY
 
+      - name: Добавить поддержку Gemini, OpenAI-совместимых ИИ и демо-режим
+        run: |
+          cd "$APP_DIR/src/habits"
+          cat > providers.py << 'PROVEOF'
+          """Другие ИИ-сервисы: Google Gemini и любые OpenAI-совместимые (OpenAI, OpenRouter, Groq, DeepSeek и др.).
+
+          Внутри приложение говорит на формате Anthropic. Здесь запрос переводится на нужный формат,
+          а ответ переводится обратно, поэтому остальной код приложения не меняется.
+          Ключ `demo` включает бесплатный тест без интернета.
+          """
+          import json
+          import re
+
+          from . import i18n
+
+          GEMINI_HOST = "generativelanguage.googleapis.com"
+
+
+          def _text_of(content):
+              if isinstance(content, str):
+                  return content
+              return " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text").strip()
+
+
+          def _drop(x, keys):
+              if isinstance(x, dict):
+                  return {k: _drop(v, keys) for k, v in x.items() if k not in keys}
+              if isinstance(x, list):
+                  return [_drop(v, keys) for v in x]
+              return x
+
+
+          # ---------- OpenAI-совместимые ----------
+          def to_openai(p: dict, with_tools: bool = True) -> dict:
+              msgs = []
+              if p.get("system"):
+                  msgs.append({"role": "system", "content": p["system"]})
+              open_ids = set()
+              for m in p.get("messages", []):
+                  c = m["content"]
+                  if m["role"] == "assistant":
+                      open_ids = set()
+                      if isinstance(c, str):
+                          msgs.append({"role": "assistant", "content": c or "…"})
+                          continue
+                      text = _text_of(c)
+                      calls = []
+                      for i, b in enumerate(c):
+                          if b.get("type") == "tool_use" and with_tools:
+                              cid = b.get("id") or f"call_{i}"
+                              open_ids.add(cid)
+                              calls.append({"id": cid, "type": "function", "function": {
+                                  "name": b.get("name", ""), "arguments": json.dumps(b.get("input") or {}, ensure_ascii=False)}})
+                      msg = {"role": "assistant", "content": text or (None if calls else "…")}
+                      if calls:
+                          msg["tool_calls"] = calls
+                      msgs.append(msg)
+                  else:
+                      if isinstance(c, str):
+                          msgs.append({"role": "user", "content": c})
+                          continue
+                      for b in c:
+                          if b.get("type") == "tool_result" and b.get("tool_use_id") in open_ids:
+                              msgs.append({"role": "tool", "tool_call_id": b["tool_use_id"], "content": str(b.get("content", ""))})
+                      open_ids = set()
+                      text = _text_of(c)
+                      msgs.append({"role": "user", "content": text or "…"})
+              out = {"model": p.get("model", ""), "messages": msgs}
+              if with_tools and p.get("tools"):
+                  out["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""),
+                                                                    "parameters": t.get("input_schema", {"type": "object", "properties": {}})}}
+                                  for t in p["tools"]]
+              return out
+
+
+          def from_openai(raw: bytes) -> dict:
+              msg = json.loads(raw)["choices"][0]["message"]
+              blocks = []
+              t = msg.get("content")
+              if isinstance(t, list):
+                  t = " ".join(x.get("text", "") for x in t if isinstance(x, dict))
+              if isinstance(t, str) and t.strip():
+                  blocks.append({"type": "text", "text": t.strip()})
+              for i, c in enumerate(msg.get("tool_calls") or []):
+                  f = c.get("function") or {}
+                  try:
+                      inp = json.loads(f.get("arguments") or "{}")
+                  except ValueError:
+                      inp = {}
+                  blocks.append({"type": "tool_use", "id": c.get("id") or f"call_{i}", "name": f.get("name", ""),
+                                 "input": inp if isinstance(inp, dict) else {}})
+              return {"content": blocks}
+
+
+          def _call_openai(default, url, key, body, timeout):
+              p = json.loads(body)
+              limit_key = "max_completion_tokens" if "api.openai.com" in url else "max_tokens"
+              headers = {"content-type": "application/json", "Authorization": "Bearer " + key}
+              status, raw = 0, b""
+              for with_tools in (True, False):                       # если у модели нет вызова функций — отвечаем просто текстом
+                  q = to_openai(p, with_tools)
+                  q[limit_key] = p.get("max_tokens", 800)
+                  status, raw = default(url, headers, json.dumps(q, ensure_ascii=False).encode("utf-8"), timeout)
+                  if not (with_tools and status in (400, 404, 422) and p.get("tools")):
+                      break
+              if status != 200:
+                  return status, raw
+              try:
+                  return 200, json.dumps(from_openai(raw), ensure_ascii=False).encode("utf-8")
+              except (ValueError, KeyError, IndexError, TypeError):
+                  return 502, raw
+
+
+          # ---------- Google Gemini ----------
+          def to_gemini(p: dict, with_tools: bool = True) -> dict:
+              contents = []
+
+              def add(role, text):
+                  if not text:
+                      return
+                  if contents and contents[-1]["role"] == role:
+                      contents[-1]["parts"].append({"text": text})
+                  else:
+                      contents.append({"role": role, "parts": [{"text": text}]})
+
+              for m in p.get("messages", []):
+                  c = m["content"]
+                  if m["role"] == "assistant":
+                      text = c if isinstance(c, str) else _text_of(c)
+                      if not isinstance(c, str):
+                          for b in c:
+                              if b.get("type") == "tool_use":
+                                  title = (b.get("input") or {}).get("title", "")
+                                  text = (text + " " if text else "") + f"(предложение: {title})".replace("()", "")
+                      add("model", text or "…")
+                  else:
+                      add("user", c if isinstance(c, str) else (_text_of(c) or "…"))
+              out = {"contents": contents, "generationConfig": {"maxOutputTokens": p.get("max_tokens", 800)}}
+              if p.get("system"):
+                  out["systemInstruction"] = {"parts": [{"text": p["system"]}]}
+              if with_tools and p.get("tools"):
+                  out["tools"] = [{"functionDeclarations": [
+                      {"name": t["name"], "description": t.get("description", ""),
+                       "parameters": _drop(t.get("input_schema", {"type": "object", "properties": {}}), {"maxItems", "minItems", "additionalProperties"})}
+                      for t in p["tools"]]}]
+              return out
+
+
+          def from_gemini(raw: bytes) -> dict:
+              d = json.loads(raw)
+              cands = d.get("candidates") or []
+              parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+              blocks, texts = [], []
+              for i, part in enumerate(parts):
+                  if part.get("thought"):
+                      continue
+                  if part.get("text"):
+                      texts.append(part["text"].strip())
+                  fc = part.get("functionCall")
+                  if fc:
+                      blocks.append({"type": "tool_use", "id": f"gemini_{i}", "name": fc.get("name", ""),
+                                     "input": fc.get("args") if isinstance(fc.get("args"), dict) else {}})
+              if any(texts):
+                  blocks.insert(0, {"type": "text", "text": " ".join(t for t in texts if t)})
+              return {"content": blocks}
+
+
+          def _gemini_url(url: str, model: str) -> str:
+              base = url.split("?")[0]
+              if base.endswith(":generateContent"):
+                  return base
+              m = re.match(r"(https://generativelanguage\.googleapis\.com/v1(?:beta)?)", base)
+              root = m.group(1) if m else "https://generativelanguage.googleapis.com/v1beta"
+              name = (model or "gemini-2.5-flash").replace("models/", "")
+              return f"{root}/models/{name}:generateContent"
+
+
+          def _call_gemini(default, url, key, body, timeout):
+              p = json.loads(body)
+              target = _gemini_url(url, p.get("model", ""))
+              headers = {"content-type": "application/json", "x-goog-api-key": key}
+              status, raw = 0, b""
+              for with_tools in (True, False):
+                  q = to_gemini(p, with_tools)
+                  status, raw = default(target, headers, json.dumps(q, ensure_ascii=False).encode("utf-8"), timeout)
+                  if status == 400 and b"API_KEY_INVALID" in raw:
+                      return 401, raw
+                  if not (with_tools and status == 400 and p.get("tools")):
+                      break
+              if status != 200:
+                  return status, raw
+              try:
+                  return 200, json.dumps(from_gemini(raw), ensure_ascii=False).encode("utf-8")
+              except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                  return 502, raw
+
+
+          # ---------- выбор по адресу ----------
+          def routing(default):
+              def transport(url, headers, body, timeout):
+                  key = headers.get("x-api-key", "")
+                  if GEMINI_HOST in url:
+                      return _call_gemini(default, url, key, body, timeout)
+                  if "/chat/completions" in url or url.rstrip("/").endswith("/completions"):
+                      return _call_openai(default, url, key, body, timeout)
+                  return default(url, headers, body, timeout)
+              return transport
+
+
+          # ---------- бесплатный демо-режим ----------
+          def demo_transport(url, headers, body, timeout):
+              lang = i18n.get_language()
+              text = {"ru": "Это демо-режим: ответ придумало приложение, а не ИИ. Чат работает! Вот пример безопасной домашней разминки.",
+                      "kk": "Бұл демо-режим: жауапты қосымша ойлап тапты, ЖИ емес. Чат жұмыс істейді! Міне, үйдегі қауіпсіз жаттығу мысалы.",
+                      "en": "This is demo mode: the app made up this reply, not an AI. The chat works! Here is a sample gentle home workout."}.get(lang, "Demo mode: chat works.")
+              resp = {"content": [
+                  {"type": "text", "text": text},
+                  {"type": "tool_use", "id": "demo1", "name": "propose_home_workout",
+                   "input": {"title": "Demo", "reason": "demo", "rounds": 1,
+                             "exercises": [{"name": "Squats", "seconds": 40, "reps": 10},
+                                           {"name": "Arm circles", "seconds": 30}]}}]}
+              return 200, json.dumps(resp).encode("utf-8")
+          PROVEOF
+          python3 - << 'PY'
+          f = "ai.py"
+          s = open(f, encoding="utf-8").read()
+          if "providers" in s:
+              print("уже добавлено")
+          else:
+              s = s.replace("from . import i18n, logic, plans, safety, workouts", "from . import i18n, logic, plans, providers, safety, workouts", 1)
+              s = s.replace("transport: Callable = default_transport,", "transport: Callable = providers.routing(default_transport),", 1)
+              old = "        self.transport, self.timeout, self.now = transport, timeout, now\n"
+              new = old + "        if self.api_key.lower() == \"demo\":\n            self.transport = providers.demo_transport\n"
+              print("init найден:", s.count(old))
+              s = s.replace(old, new, 1)
+              open(f, "w", encoding="utf-8").write(s)
+              print("поддержка Gemini/OpenAI и demo добавлена")
+          PY
+          python3 -c "import ast;ast.parse(open('ai.py',encoding='utf-8').read());ast.parse(open('providers.py',encoding='utf-8').read());print('синтаксис ok')"
+
       - name: Убрать пакет уведомлений (по умолчанию)
         if: ${{ github.event.inputs.with_notifications != 'true' }}
         run: sed -i '/flet-android-notifications/d' "$APP_DIR/pyproject.toml"
