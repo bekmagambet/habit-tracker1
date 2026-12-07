@@ -57,7 +57,16 @@ jobs:
       - name: Сборка APK
         run: |
           cd "$APP_DIR"
-          flet build apk -v < <(yes)   # автоматически отвечаем "y" на установку Flutter
+          flet build apk -v < <(yes) 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Показать причину ошибки
+        if: failure()
+        run: |
+          echo "=== ГЛАВНЫЕ ОШИБКИ ==="
+          grep -n -i -E "FAILURE|What went wrong|error:|Exception|not found|Could not|Execution failed" build.log | grep -v -i "doctor" | head -40
+          echo "=== ХВОСТ ДО flutter doctor ==="
+          n=$(grep -n -m1 "Doctor summary" build.log | cut -d: -f1); n=${n:-400}
+          sed -n "$((n>60?n-60:1)),${n}p" build.log
 
       - name: Шаг 2 для напоминаний
         if: ${{ github.event.inputs.with_notifications == 'true' }}
