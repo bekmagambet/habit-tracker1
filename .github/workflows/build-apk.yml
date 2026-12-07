@@ -78,6 +78,10 @@ jobs:
           [ -z "$FL" ] && FL=$(find "$HOME" -maxdepth 5 -type f -name flutter -path "*/bin/*" 2>/dev/null | head -n1)
           echo "Flutter: $FL" | tee -a "$GITHUB_WORKSPACE/build.log"
           export PATH="$(dirname "$FL"):$PATH"
+          APP_ABS=$(cd "$APP_DIR" && pwd)
+          SP=$(find "$APP_ABS/build" -maxdepth 2 -type d -name site-packages 2>/dev/null | head -n1)
+          echo "site-packages: $SP" | tee -a "$GITHUB_WORKSPACE/build.log"
+          export SERIOUS_PYTHON_SITE_PACKAGES="$SP"
           cd "$APP_DIR/build/flutter"
           cp pubspec.yaml pubspec.orig
           try() {
