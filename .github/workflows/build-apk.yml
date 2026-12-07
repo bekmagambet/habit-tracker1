@@ -70,46 +70,21 @@ jobs:
         if: ${{ github.event.inputs.with_voice != 'true' }}
         run: sed -i '/"flet-stt"/d' "$APP_DIR/pyproject.toml"
 
+      - name: Исправить конфликт jni прямо в pyproject
+        run: |
+          cd "$APP_DIR"
+          if grep -q "tool.flet.flutter" pyproject.toml; then
+            echo "В pyproject уже есть tool.flet.flutter - пропускаю"
+          else
+            printf '\n[tool.flet.flutter.dependencies]\njni = "^1.1.0"\n\n[tool.flet.flutter.pubspec.dependency_overrides]\njni = "^1.1.0"\n' >> pyproject.toml
+          fi
+          tail -n 8 pyproject.toml
+
       - name: Сборка APK
-        id: build
-        continue-on-error: true
         run: |
           set -o pipefail
           cd "$APP_DIR"
           flet build apk -v < <(yes) 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
-
-      - name: Починить версии jni и дособрать вручную (если первая сборка упала)
-        if: ${{ steps.build.outcome == 'failure' }}
-        run: |
-          set -o pipefail
-          pip install pyyaml >/dev/null 2>&1 || true
-          FL=$(ls -d "$HOME"/flutter/*/bin/flutter 2>/dev/null | head -n1)
-          [ -z "$FL" ] && FL=$(find "$HOME" -maxdepth 5 -type f -name flutter -path "*/bin/*" 2>/dev/null | head -n1)
-          echo "Flutter: $FL" | tee -a "$GITHUB_WORKSPACE/build.log"
-          export PATH="$(dirname "$FL"):$PATH"
-          APP_ABS=$(cd "$APP_DIR" && pwd)
-          SP=$(find "$APP_ABS/build" -maxdepth 2 -type d -name site-packages 2>/dev/null | head -n1)
-          echo "site-packages: $SP" | tee -a "$GITHUB_WORKSPACE/build.log"
-          export SERIOUS_PYTHON_SITE_PACKAGES="$SP"
-          cd "$APP_DIR/build/flutter"
-          cp pubspec.yaml pubspec.orig
-          try() {
-            echo "=== Попытка с override: $1 ===" | tee -a "$GITHUB_WORKSPACE/build.log"
-            cp pubspec.orig pubspec.yaml
-            python3 - "$1" <<'PY'
-          import sys, json, yaml
-          ov = json.loads(sys.argv[1])
-          d = yaml.safe_load(open("pubspec.yaml"))
-          d.setdefault("dependency_overrides", {}).update(ov)
-          yaml.safe_dump(d, open("pubspec.yaml", "w"), sort_keys=False, allow_unicode=True)
-          PY
-            rm -f pubspec.lock
-            flutter pub get 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log" || return 1
-            flutter build apk --release 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
-          }
-          try '{"jni": "^1.1.0"}' \
-            || try '{"jni": "^1.1.0", "jni_flutter": "^1.1.0"}' \
-            || try '{"jni_flutter": ">=1.0.0 <1.1.0"}'
 
       - name: Показать причину ошибки
         if: failure()
