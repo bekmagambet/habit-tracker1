@@ -78,7 +78,16 @@ jobs:
       - name: Собрать APK
         run: |
           mkdir -p out
-          find "$APP_DIR/build" -name "*.apk" -exec cp {} out/tracker.apk \; 
+          echo "=== Все найденные apk ==="
+          find "$GITHUB_WORKSPACE" -name "*.apk" -not -path "*/node_modules/*" 2>/dev/null | tee apks.txt
+          APK=$(grep -v -i "debug\|unaligned" apks.txt | head -n1)
+          [ -z "$APK" ] && APK=$(head -n1 apks.txt)
+          if [ -z "$APK" ]; then
+            echo "APK не найден. Содержимое папки build:"
+            ls -laR "$APP_DIR/build" 2>/dev/null | head -80
+            exit 1
+          fi
+          cp "$APK" out/tracker.apk
           ls -la out
 
       - uses: actions/upload-artifact@v4
