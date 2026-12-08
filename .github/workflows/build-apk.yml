@@ -74,6 +74,18 @@ jobs:
           open(f, "w", encoding="utf-8").write(s.replace(old, new))
           PY
 
+      - name: Исправить сохранение в диалогах (ошибка takes 4 positional arguments)
+        run: |
+          python3 - << 'PY'
+          import os
+          f = os.path.join(os.environ["APP_DIR"], "src", "main.py")
+          s = open(f, encoding="utf-8").read()
+          old = "on_ok(*[f.value for f in fields])"
+          new = "on_ok(*[f.value for f in fields if not isinstance(f, ft.Text)])"
+          print("найдено мест:", s.count(old))
+          open(f, "w", encoding="utf-8").write(s.replace(old, new))
+          PY
+
       - name: Добавить поддержку Gemini, OpenAI-совместимых ИИ и демо-режим
         run: |
           cd "$APP_DIR/src/habits"
